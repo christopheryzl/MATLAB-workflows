@@ -25,6 +25,7 @@ classdef Fan < handle
 %
 %   Methods
 %     h  = fan.plot(theta, level, ...)   data lines (columns = series)
+%     h  = fan.scatter(theta, level, ...) data markers (scatter syntax)
 %     t  = fan.rLabels(...)              level tick labels on one edge
 %     t  = fan.tLabels(...)              theta tick labels on an arc
 %     t  = fan.title(str, ...)           title along one edge
@@ -150,6 +151,65 @@ classdef Fan < handle
                 co = obj.Canvas.Axes.ColorOrder;
                 for k = 1:numel(h)
                     h(k).Color = co(mod(obj.NextColor - 1, size(co,1)) + 1, :);
+                    obj.NextColor = obj.NextColor + 1;
+                end
+            end
+            obj.Handles = [obj.Handles; h(:)];
+        end
+
+        function h = scatter(obj, theta, level, varargin)
+            %SCATTER  Scatter level(theta). Takes the standard scatter
+            %   arguments after theta and level:
+            %
+            %   fan.scatter(theta, level)
+            %   fan.scatter(theta, level, sz)
+            %   fan.scatter(theta, level, sz, c)
+            %   fan.scatter(___, "filled")
+            %   fan.scatter(___, mkr)
+            %   fan.scatter(___, Name=Value)    any Scatter property
+            %
+            %   As in plot, columns of a matrix are separate series and
+            %   theta may be a vector shared by all columns; sz and c follow
+            %   the scatter rules for the expanded data. Numeric c is mapped
+            %   through the canvas axes' colormap.
+            %
+            %   Fan options (Name=Value, as in plot)
+            %   ClipBelow   hide values below LevelRange(1)   (true)
+            %   ColorIndex  restart the colour cycle here       ([])
+            %   Layer       "front" (above model) | "back"      ("front")
+            %
+            %   With neither c nor CData given, each series takes the next
+            %   colour of the fan's cycle (shared with plot).
+            [opts, args, hasColor] = parseScatterArgs(varargin);
+
+            if isvector(theta), theta = theta(:); end
+            if isvector(level), level = level(:); end
+            th = theta + 0*level;           % implicit expansion
+            L  = level + 0*theta;
+            if opts.ClipBelow
+                L(L < obj.LevelRange(1)) = NaN;
+            end
+            [x, y] = obj.toXY(th, L);
+
+            % scatter is a high-level function: make sure it adds to the
+            % canvas instead of resetting it, whatever the hold state
+            ax = obj.Canvas.Axes;
+            np = ax.NextPlot;
+            ax.NextPlot = 'add';
+            restore = onCleanup(@() set(ax, 'NextPlot', np));
+            h = scatter(ax, x, y, args{:});
+            clear restore
+
+            z = obj.layerZ(opts.Layer);
+            for k = 1:numel(h)
+                h(k).ZData = z + 0*h(k).XData;
+            end
+
+            if ~hasColor
+                if ~isempty(opts.ColorIndex), obj.NextColor = opts.ColorIndex; end
+                co = ax.ColorOrder;
+                for k = 1:numel(h)
+                    h(k).CData = co(mod(obj.NextColor - 1, size(co,1)) + 1, :);
                     obj.NextColor = obj.NextColor + 1;
                 end
             end
@@ -495,4 +555,78 @@ end
 
 function R = rotz3(deg)
 R = [cosd(deg) -sind(deg) 0; sind(deg) cosd(deg) 0; 0 0 1];
+end
+
+function [opts, args, hasColor] = parseScatterArgs(in)
+% Split scatter-style arguments into the Fan options and the arguments
+% passed on to scatter: [sz], [c], then "filled" / marker in any order,
+% then Name,Value pairs.
+opts = struct('ClipBelow', true, 'ColorIndex', [], 'Layer', "front");
+n = numel(in);
+k = 1;
+hasColor = false;
+if k <= n && isnumeric(in{k})                               % sz
+    k = k + 1;
+end
+if k <= n && (isnumeric(in{k}) || isColorSpec(in{k}))       % c
+    hasColor = ~isempty(in{k});
+    k = k + 1;
+end
+while k <= n && isTextScalar(in{k}) && isFlagOrMarker(in{k})
+    k = k + 1;
+end
+pos = in(1:k-1);
+nv = in(k:end);
+
+if mod(numel(nv), 2) ~= 0
+    error('Fan:scatterArgs', 'Name-value arguments must come in pairs.');
+end
+names = ["ClipBelow", "ColorIndex", "Layer"];
+keep = true(size(nv));
+for j = 1:2:numel(nv)
+    if ~isTextScalar(nv{j})
+        error('Fan:scatterArgs', ...
+            'Expected a property name or scatter option at argument %d.', k + j + 1);
+    end
+    m = strcmpi(string(nv{j}), names);
+    if any(m)
+        opts.(names(m)) = nv{j+1};
+        keep(j:j+1) = false;
+    elseif strcmpi(nv{j}, 'CData')
+        hasColor = true;
+    end
+end
+args = [pos, nv(keep)];
+
+validateattributes(opts.ClipBelow, {'logical', 'numeric'}, {'scalar'}, ...
+    'Fan.scatter', 'ClipBelow');
+opts.ClipBelow = logical(opts.ClipBelow);
+if ~isempty(opts.ColorIndex)
+    validateattributes(opts.ColorIndex, {'numeric'}, ...
+        {'scalar', 'integer', 'positive'}, 'Fan.scatter', 'ColorIndex');
+end
+opts.Layer = string(validatestring(opts.Layer, ["front", "back"], ...
+    'Fan.scatter', 'Layer'));
+end
+
+function tf = isTextScalar(v)
+tf = (ischar(v) && (isrow(v) || isempty(v))) || (isstring(v) && isscalar(v));
+end
+
+function tf = isColorSpec(v)
+% colour name, short name ("r") or hex code ("#0072BD")
+tf = false;
+if ~isTextScalar(v), return; end
+try
+    validatecolor(v);
+    tf = true;
+catch
+end
+end
+
+function tf = isFlagOrMarker(v)
+flags = ["filled", "o", "+", "*", ".", "x", "_", "|", "s", "square", ...
+    "d", "diamond", "^", "v", ">", "<", "p", "pentagram", "h", ...
+    "hexagram", "none"];
+tf = any(strcmpi(string(v), flags));
 end
